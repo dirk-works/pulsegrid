@@ -858,6 +858,7 @@ class PulseGridController:
 
         for d in devices:
             d["segment_states"] = {s: False for s in ("red", "yellow", "green", "blue", "white")}
+            d["segment_patterns"] = {s: "solid" for s in ("red", "yellow", "green", "blue", "white")}
             d["onair85_mode"] = "off"
             d["sign_active"] = False
 
@@ -943,6 +944,7 @@ class PulseGridController:
                     elif not active:
                         continue
                     dev["segment_states"][seg] = True
+                    dev.setdefault("segment_patterns", {})[seg] = cfg.get("pattern", "solid")
                     pin_map = dev.get("segment_pin_map", {"red": 1, "yellow": 2, "green": 3, "blue": 4, "white": 5})
                     pin = int(pin_map.get(seg, 1))
                     if 1 <= pin <= 5:
@@ -1435,10 +1437,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
       7%, 11%, 19%, 23%, 31%, 37%, 51%, 55%, 69%, 73%, 87%, 89%, 95%, 100% { opacity: 0.2; }
     }
     .anim-flashing, .anim-blink { animation: pg-flash 0.9s infinite; }
-    .anim-slow_flash { animation: pg-flash 1.8s infinite; }
+    .anim-slow_flash, .anim-flash_slow { animation: pg-flash 1.8s infinite; }
     .anim-fast_flash, .anim-flash { animation: pg-flash 0.35s infinite; }
     .anim-crazy_flash { animation: pg-flash 0.16s infinite; }
-    .anim-double_pulse { animation: pg-double 1.2s infinite; }
+    .anim-double_pulse, .anim-pulse_sequence { animation: pg-double 1.2s infinite; }
     .anim-triple_flash, .anim-triple_strobe { animation: pg-triple 1.3s infinite; }
     .anim-pulse, .anim-around_world { animation: pg-pulse 1.4s ease-in-out infinite; }
     .anim-heartbeat { animation: pg-heartbeat 1.3s infinite; }
