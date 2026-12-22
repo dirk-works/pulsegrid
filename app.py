@@ -1581,7 +1581,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div>
           <div class="flex items-center gap-2">
             <h1 class="font-mono-tech font-extrabold text-lg tracking-widest text-zinc-100">PULSE<span class="text-emerald-400">GRID</span></h1>
-            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">PATTERN</label><select id="nm-out-pattern" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-zinc-100 uppercase"><option value="solid">SOLID ON</option><option value="flash_slow">SLOW FLASH</option><option value="flash_slow_inv">SLOW FLASH (INVERTED)</option><option value="flash">FAST FLASH</option><option value="flash_inv">FAST FLASH (INVERTED)</option></select></div>
+            <div id="header-live-stats" class="flex items-center gap-2 text-[10px] font-mono-tech uppercase px-2.5 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-700/80">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+              <span>0/0 DEVICES ONLINE</span>
+              <span class="text-zinc-600">&bull;</span>
+              <span class="text-sky-300">0 ACTIVE</span>
+            </div>
           </div>
           <p class="text-[11px] text-zinc-400 hidden sm:block">Broadcast Telemetry, Patchbay &amp; Studio Signal Matrix</p>
         </div>
@@ -1979,7 +1984,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div id="nm-out-litt-wrap" class="grid grid-cols-3 gap-2">
             <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">LITT SEGMENT</label><select id="nm-out-segment" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-zinc-100 uppercase"><option value="red">RED</option><option value="yellow">YELLOW</option><option value="green">GREEN</option><option value="blue">BLUE</option><option value="white">WHITE</option></select></div>
             <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">ACTION</label><select id="nm-out-litt-action" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-amber-300 font-bold uppercase"><option value="follow">FOLLOW INPUT</option><option value="swap">SWAP (TOGGLE)</option></select></div>
-            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">PATTERN</label><select id="nm-out-pattern" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-zinc-100 uppercase"><option value="solid">SOLID ON</option><option value="flash_slow">SLOW FLASH</option><option value="flash">FAST FLASH</option></select></div>
+            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">PATTERN</label><select id="nm-out-pattern" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-zinc-100 uppercase"><option value="solid">SOLID ON</option><option value="flash_slow">SLOW FLASH</option><option value="flash_slow_inv">SLOW FLASH (INVERTED)</option><option value="flash">FAST FLASH</option><option value="flash_inv">FAST FLASH (INVERTED)</option></select></div>
           </div>
           <div id="nm-out-bpl-wrap" class="grid grid-cols-2 gap-2 hidden">
             <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">ON AIR LIGHT PATTERN</label><select id="nm-out-bpl-mode" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-zinc-100 uppercase"></select></div>
