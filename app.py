@@ -624,6 +624,13 @@ class PulseGridController:
                         if st_s and et_s:
                             now_iso = now_dt.strftime("%Y-%m-%dT%H:%M")
                             next_elapsed = (st_s[:16] <= now_iso < et_s[:16])
+                    elif tmr.get("timer_type") == "repeat_interval":
+                        repeat_min = max(1, int(tmr.get("repeat_minutes", 30) or 30))
+                        dur_min = max(1, int(tmr.get("duration_minutes", 5) or 5))
+                        offset_min = max(0, int(tmr.get("offset_minutes", 0) or 0))
+                        minute_of_day = now_dt.hour * 60 + now_dt.minute
+                        pos = (minute_of_day - offset_min) % repeat_min
+                        next_elapsed = pos < dur_min
                     if bool(tmr.get("elapsed", False)) != next_elapsed:
                         tmr["elapsed"] = next_elapsed
                         tmr["elapsed_end"] = not next_elapsed
@@ -1039,6 +1046,9 @@ class TimerIn(BaseModel):
     end_time: str = "12:00:00"
     interval_ms: int = 5000
     autoreset: bool = False
+    repeat_minutes: int = 30
+    duration_minutes: int = 5
+    offset_minutes: int = 0
     start_dt: str = ""
     end_dt: str = ""
     enabled: bool = True
@@ -1069,6 +1079,11 @@ class TemplateIn(BaseModel):
     end_slot_id: str = ""
     end_val_by_res: bool = True
     end_value: str = ""
+
+
+class CalendarIn(BaseModel):
+    name: str
+    description: str = ""
 
 
 class SyslogIn(BaseModel):
@@ -1302,6 +1317,35 @@ async def update_sched_template(tpl_id: str, payload: TemplateIn) -> JSONRespons
 @app.delete("/api/sched/templates/{tpl_id}")
 async def delete_sched_template(tpl_id: str) -> JSONResponse:
     controller.state["sched_templates"] = [t for t in controller.state.get("sched_templates", []) if t["id"] != tpl_id]
+    save_state(controller.state)
+    await controller.broadcast_state()
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/sched/calendars")
+async def create_sched_calendar(payload: CalendarIn) -> JSONResponse:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Calendar name required")
+    cal = {
+        "id": f"cal-{uuid.uuid4().hex[:6]}",
+        "name": name,
+        "description": payload.description.strip(),
+        "resource_ids": [r["id"] for r in controller.state.get("sched_resources", [])],
+        "template_ids": [t["id"] for t in controller.state.get("sched_templates", [])],
+    }
+    controller.state.setdefault("sched_calendars", []).append(cal)
+    save_state(controller.state)
+    await controller.broadcast_state()
+    return JSONResponse(cal)
+
+
+@app.delete("/api/sched/calendars/{cal_id}")
+async def delete_sched_calendar(cal_id: str) -> JSONResponse:
+    cals = controller.state.get("sched_calendars", [])
+    if len(cals) <= 1:
+        raise HTTPException(status_code=400, detail="At least one calendar must remain")
+    controller.state["sched_calendars"] = [c for c in cals if c["id"] != cal_id]
     save_state(controller.state)
     await controller.broadcast_state()
     return JSONResponse({"ok": True})
@@ -1997,7 +2041,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div id="sched-pane-timers" class="space-y-3">
         <form onsubmit="createTimer(event)" class="bg-zinc-950 border border-zinc-800 p-3 rounded-lg space-y-2.5">
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">TIMER TYPE</label><select id="new-timer-type" onchange="toggleTimerFormFields()" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-cyan-300 font-bold"><option value="day_of_week">Day of Week</option><option value="interval">Interval (ms)</option><option value="date_time">Date / Time</option></select></div>
+            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">TIMER TYPE</label><select id="new-timer-type" onchange="toggleTimerFormFields()" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-cyan-300 font-bold"><option value="day_of_week">Day of Week</option><option value="repeat_interval">Repeat Every X Minutes</option><option value="interval">Interval (ms)</option><option value="date_time">Date / Time</option></select></div>
             <div class="sm:col-span-2"><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">TIMER NAME</label><input id="new-timer-name" type="text" required placeholder="Syndicated_Show_Block" class="w-full bg-black border border-zinc-700 px-2.5 py-1.5 text-zinc-100" /></div>
           </div>
           <div id="timer-dow-fields" class="space-y-2">
@@ -2018,6 +2062,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div id="timer-interval-fields" class="hidden grid grid-cols-2 gap-2">
             <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">INTERVAL (MS)</label><input id="new-timer-ms" type="number" value="5000" class="w-full bg-black border border-zinc-700 px-2.5 py-1.5 text-zinc-100" /></div>
             <div class="flex items-center pt-4"><label class="flex items-center gap-2 text-[11px] text-zinc-200"><input id="new-timer-autoreset" type="checkbox" class="accent-cyan-500 w-4 h-4" /> Autoreset</label></div>
+          </div>
+          <div id="timer-repeat-fields" class="hidden grid grid-cols-3 gap-2">
+            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">REPEAT EVERY (MIN)</label><input id="new-timer-repeat-min" type="number" min="1" max="1440" value="30" class="w-full bg-black border border-zinc-700 px-2.5 py-1.5 text-zinc-100" /></div>
+            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">ACTIVE DURATION (MIN)</label><input id="new-timer-duration-min" type="number" min="1" max="1440" value="5" class="w-full bg-black border border-zinc-700 px-2.5 py-1.5 text-zinc-100" /></div>
+            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">OFFSET FROM :00 (MIN)</label><input id="new-timer-offset-min" type="number" min="0" max="1439" value="0" class="w-full bg-black border border-zinc-700 px-2.5 py-1.5 text-zinc-100" /></div>
           </div>
           <div id="timer-datetime-fields" class="hidden grid grid-cols-2 gap-2">
             <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">START DATE/TIME</label><input id="new-timer-start-dt" type="datetime-local" class="w-full bg-black border border-zinc-700 px-2.5 py-1.5 text-zinc-100" /></div>
@@ -2081,6 +2130,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="flex items-center gap-2">
             <span class="text-[10px] font-bold text-zinc-400">CALENDAR:</span>
             <select id="active-calendar-select" onchange="renderCalendarWorkspace()" class="bg-black border border-zinc-700 px-2.5 py-1 text-cyan-300 font-bold"></select>
+            <button type="button" onclick="openNewCalendarModal()" class="px-2 py-1 rounded bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700 text-emerald-300 font-bold text-[10px]">+ NEW</button>
+            <button type="button" onclick="deleteActiveCalendar()" class="px-2 py-1 rounded bg-red-950/70 hover:bg-red-900 border border-red-800 text-red-300 font-bold text-[10px]">DEL</button>
             <button onclick="prevCalendarDate()" class="px-2 py-1 bg-zinc-800 rounded">&lt;</button>
             <button onclick="resetCalendarToday()" class="px-2.5 py-1 bg-zinc-800 rounded text-[10px]">TODAY</button>
             <button onclick="nextCalendarDate()" class="px-2 py-1 bg-zinc-800 rounded">&gt;</button>
@@ -2126,182 +2177,25 @@ INDEX_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
-  <script>
-    const ONAIR85_MODES = {
-      off: { label: 'Off (Standby)' }, steady_on: { label: 'Steady On' }, flashing: { label: 'Flashing' },
-      triple_flash: { label: 'Triple Flash' }, fast_flash: { label: 'Fast Flash' }, triple_strobe: { label: 'Triple Strobe' },
-      half_brightness: { label: 'Half Brightness' }, quarter_bright: { label: '25% Brightness' }, pulse: { label: 'Pulse' },
-      heartbeat: { label: 'Heartbeat' }, double_pulse: { label: 'Double Pulse' }, around_world: { label: 'Around the World' },
-      slow_flash: { label: 'Slow Flash' }, blink: { label: 'Blink' }, crazy_flash: { label: 'Crazy Flash' }, sos: { label: 'SOS' }
-    };
-
-    const ALL_GATE_DEFINITIONS = {
-      gate_and: { label: 'AND COMBINER', desc: 'True when ALL inputs are True' },
-      gate_or: { label: 'OR COMBINER', desc: 'True when ANY input is True' },
-      gate_nand: { label: 'NAND COMBINER', desc: 'Inverted AND' },
-      gate_nor: { label: 'NOR COMBINER', desc: 'Inverted OR' },
-      gate_xor: { label: 'XOR COMBINER', desc: 'Exclusive OR' },
-      gate_xnor: { label: 'XNOR COMBINER', desc: 'Equivalence' },
-      gate_not: { label: 'NOT INVERTER', desc: 'Inverts single input' },
-      passthrough: { label: 'PASSTHRU COMBINER', desc: 'Fans out single input unchanged' },
-      relay: { label: 'RELAY COMBINER', desc: 'Input 1 gates Input 2 passthrough' },
-      equality: { label: 'EQUALITY COMBINER', desc: 'True when all input values match' }
-    };
-
-    let devices = [], patchViews = ['All Patches', 'Studios', 'On-Air Tallies'], activePatchView = 'All Patches';
-    let memorySlots = [], timers = [], schedResources = [], schedTemplates = [], schedCalendars = [], flows = [];
-    let syslogCfg = { enabled: false, host: '', port: 514 }, eventLogs = [], simInputs = {};
-    let editingFlowId = null, draftNodes = [], draftWires = [], editingNodeId = null, pendingWireSourceId = null, wireDragMousePos = null, draggedPaletteKind = null, gridSnapSize = 20, draftTranslatorRules = [];
-    let calCursorDate = new Date(), calViewMode = 'day', pendingCalendarEvents = [], draggedTemplateId = null;
-
-    function snap(v) { return Math.max(0, Math.round(v / gridSnapSize) * gridSnapSize); }
-    function updateGridSnap(v) { gridSnapSize = parseInt(v, 10) || 20; document.getElementById('flow-canvas').style.backgroundSize = `${gridSnapSize}px ${gridSnapSize}px`; }
-
-    function showToast(msg, isError = false) {
-      const bar = document.getElementById('toast-bar'), box = document.getElementById('toast-msg');
-      box.textContent = msg;
-      box.className = isError ? 'px-3 py-2 rounded-lg border text-xs font-mono-tech bg-red-950/80 border-red-700 text-red-200' : 'px-3 py-2 rounded-lg border text-xs font-mono-tech bg-emerald-950/80 border-emerald-700 text-emerald-200';
-      bar.classList.remove('hidden');
-      clearTimeout(window._toastT);
-      window._toastT = setTimeout(() => bar.classList.add('hidden'), 3000);
-    }
-
-    function applyServerState(data) {
-      devices = data.devices || [];
-      patchViews = data.patch_views || ['All Patches', 'Studios', 'On-Air Tallies'];
-      flows = data.flows || [];
-      memorySlots = data.memory_slots || [];
-      timers = data.timers || [];
-      schedResources = data.sched_resources || [];
-      schedTemplates = data.sched_templates || [];
-      schedCalendars = data.sched_calendars || [];
-      syslogCfg = data.syslog || { enabled: false, host: '', port: 514 };
-      eventLogs = data.logs || [];
-      simInputs = data.sim_inputs || {};
-      draftNodes.forEach(n => { if (n.kind === 'input' && simInputs[n.id] !== undefined) n.simActive = !!simInputs[n.id]; });
-
-      updateHeaderLiveStats();
-      renderDevicesMonitor();
-      renderRegisteredDevicesList();
-      if (document.getElementById('flows-builder-view').classList.contains('hidden')) renderSavedFlowsList();
-      else renderFlowWiresOnly();
-      renderEventLogs();
-    }
-
-    async function refreshStateFromApi() {
-      try {
-        const res = await fetch('/api/state', { cache: 'no-store' });
-        if (res.ok) applyServerState(await res.json());
-      } catch (_) {}
-    }
-
-    function connectWs() {
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${location.host}/ws`);
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === 'state') applyServerState(msg.data);
-        } catch (_) {}
-      };
-      ws.onclose = () => setTimeout(connectWs, 2500);
-    }
-
-    function switchTab(tab) {
-      ['monitor', 'flows', 'devices', 'logs'].forEach(v => {
-        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== tab);
-        document.getElementById(`tab-${v}`).className = v === tab
-          ? 'px-3 py-1.5 rounded-md text-xs font-mono-tech font-bold bg-zinc-800 text-emerald-400 border border-zinc-700'
-          : 'px-3 py-1.5 rounded-md text-xs font-mono-tech font-bold text-zinc-400 hover:text-zinc-100';
-      });
-      if (tab === 'logs') {
-        document.getElementById('syslog-enabled').checked = !!syslogCfg.enabled;
-        document.getElementById('syslog-host').value = syslogCfg.host || '';
-        document.getElementById('syslog-port').value = syslogCfg.port || 514;
-      }
-    }
-
-    function updateHeaderLiveStats() {
-      const el = document.getElementById('header-live-stats');
-      const online = devices.filter(d => d.connected).length;
-      const active = devices.filter(d => d.sign_active || Object.values(d.segment_states || {}).some(Boolean) || Object.values(d.pin_states || {}).some(Boolean)).length;
-      el.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${online > 0 ? 'bg-emerald-400' : 'bg-red-500'}"></span><span>${online}/${devices.length} DEVICES ONLINE</span><span class="text-zinc-600">&bull;</span><span class="text-sky-300">${active} ACTIVE</span>`;
-    }
-
-    function renderDevicesMonitor() {
-      const grid = document.getElementById('devices-grid');
-      const lights = devices.filter(d => d.device_type !== 'axia_node' && d.device_type !== 'axia_console');
-      if (!lights.length) {
-        grid.innerHTML = `<div class="col-span-full text-center py-12 text-zinc-500 font-mono-tech text-xs border border-dashed border-zinc-800 rounded-xl">No tally lights configured. Open DEVICES to add a Yellowtec Litt or On-Air Light.</div>`;
-        return;
-      }
-      grid.innerHTML = lights.map(dev => {
-        const parent = dev.parent_device_id ? devices.find(x => x.id === dev.parent_device_id) : null;
-        const isOnline = parent ? parent.connected : dev.connected;
-        const dot = isOnline ? 'bg-emerald-500' : 'bg-red-500';
-        if (dev.device_type === 'titus_bpl') {
-          const active = dev.sign_active;
-          const modeKey = dev.onair85_mode || 'off';
-          const modeLabel = (ONAIR85_MODES[modeKey] || ONAIR85_MODES.off).label.toUpperCase();
-          const isAnimated = active && modeKey !== 'steady_on' && modeKey !== 'off' && modeKey !== 'half_brightness' && modeKey !== 'quarter_bright';
-          const animClass = isAnimated
-            ? (dev.standby_blue ? `bpl-rb-${modeKey}` : `anim-${modeKey}`)
-            : (active && modeKey !== 'steady_on' && modeKey !== 'off' ? `anim-${modeKey}` : '');
-          const bladeClass = active ? `bpl-onair-red ${animClass}` : (dev.standby_blue ? 'bpl-standby-blue' : 'bpl-dark-off');
-          const stroke = active ? '#fca5a5' : (dev.standby_blue ? '#93c5fd' : '#52525b');
-          const glow = active ? '#ef4444' : (dev.standby_blue ? '#3b82f6' : '#3f3f46');
-          return `<div class="bg-zinc-900/90 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-            <div class="flex items-start justify-between"><div><div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full ${dot}"></span><h3 class="font-mono-tech font-extrabold text-sm text-zinc-100">${dev.name}</h3></div><p class="text-[11px] font-mono-tech text-zinc-400 mt-0.5">${dev.host}:${dev.port} &bull; PORT ${dev.gpio_port}</p></div><span class="text-[10px] font-mono-tech font-bold px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-sky-300">ON AIR LIGHT</span></div>
-            <div class="py-4 flex items-center justify-center"><div class="flex items-center"><div class="w-56 h-40 bpl-acrylic-blade ${bladeClass} flex flex-col items-center justify-center gap-1.5 px-4 py-2"><div class="w-28 h-24 rounded-[2px] flex items-center justify-center p-1.5" style="border:1.5px solid ${stroke};background:rgba(9,13,22,0.58);"><svg viewBox="0 0 100 84" class="w-full h-full"><circle cx="31" cy="54" r="22" fill="${glow}"/><polygon points="46,8 69,8 94,76 71,76" fill="${glow}"/></svg></div><div class="w-28 h-8 rounded-[2px] flex items-center justify-center font-black tracking-[0.06em] text-[21px]" style="border:1.5px solid ${stroke};background:rgba(9,13,22,0.65);color:${stroke};">ON AIR</div></div><div class="w-3.5 h-44 bg-gradient-to-b from-zinc-700 via-zinc-800 to-zinc-900 border border-zinc-600 rounded-r"></div></div></div>
-            <div class="pt-3 border-t border-zinc-800 flex items-center justify-between font-mono-tech text-xs"><span class="text-zinc-400">STATE:</span><span class="font-bold ${active ? 'text-red-400' : 'text-sky-400'}">${modeLabel}</span></div>
-          </div>`;
-        }
-        const segs = ['red', 'yellow', 'green', 'blue', 'white'].map((s, idx) => {
-          const on = !!(dev.segment_states && dev.segment_states[s]);
-          const pat = dev.segment_patterns && dev.segment_patterns[s];
-          const segAnim = on && pat && pat !== 'solid' ? `anim-${pat}` : '';
-          const lblMap = dev.segment_labels || {};
-          const lblText = Object.prototype.hasOwnProperty.call(lblMap, s) ? String(lblMap[s] ?? '').trim() : s.toUpperCase();
-          return `${idx > 0 ? '<div class="w-24 h-1.5 litt-metal-ring"></div>' : ''}<div class="w-24 h-9 litt-cylinder-body ${on ? 'seg-on-' + s + ' ' + segAnim : 'seg-off-' + s} flex items-center ${lblText ? 'justify-between' : 'justify-end'} px-2.5 text-[10px] font-mono-tech font-extrabold">${lblText ? `<span class="truncate">${lblText}</span>` : ''}<span>P${dev.segment_pin_map[s]}</span></div>`;
-        }).join('');
-        return `<div class="bg-zinc-900/90 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div class="flex items-start justify-between"><div><div class="flex items-center gap-2"><span class="w-2.5 h-2.5 rounded-full ${dot}"></span><h3 class="font-mono-tech font-extrabold text-sm text-zinc-100">${dev.name}</h3></div><p class="text-[11px] font-mono-tech text-zinc-400 mt-0.5">${dev.host}:${dev.port} &bull; PORT ${dev.gpio_port}</p></div><span class="text-[10px] font-mono-tech font-bold px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-300">YELLOWTEC LITT</span></div>
-          <div class="py-2 flex flex-col items-center"><div class="w-24 h-2.5 rounded-t-md litt-metal-cap"></div>${segs}<div class="w-24 h-1.5 litt-metal-ring"></div><div class="w-24 h-14 litt-base-housing flex flex-col items-center justify-end"><div class="w-2.5 h-4 litt-groove-slot rounded-t-sm"></div></div></div>
-          <div class="pt-3 border-t border-zinc-800 flex items-center justify-between font-mono-tech text-xs"><span class="text-zinc-400">POLARITY:</span><span class="text-zinc-200 font-bold">${dev.active_low ? 'ACTIVE LOW' : 'ACTIVE HIGH'}</span></div>
-        </div>`;
-      }).join('');
-    }
-
-    function dbToVuPercent(db) { return Math.round(((Math.max(-60, Math.min(0, Number(db) || -60)) + 60) / 60) * 100); }
-
-    function renderRegisteredDevicesList() {
-      const box = document.getElementById('registered-devices-list');
-      if (!devices.length) {
-        box.innerHTML = `<div class="text-center py-8 text-zinc-500 font-mono-tech text-xs border border-dashed border-zinc-800 rounded-lg">No devices registered. Click "+ NEW DEVICE" to add one.</div>`;
-        return;
-      }
-      box.innerHTML = devices.map(dev => {
-        const isBpl = dev.device_type === 'titus_bpl', isNode = dev.device_type === 'axia_node', isConsole = dev.device_type === 'axia_console';
-        const hasGpio = dev.enable_gpio !== false, hasAudio = !!dev.enable_audio && !!(dev.lw_channel && dev.lw_channel.trim());
-        const parent = dev.parent_device_id ? devices.find(x => x.id === dev.parent_device_id) : null;
-        const isOnline = parent ? parent.connected : dev.connected;
-        const outSquares = [1, 2, 3, 4, 5].map(p => {
-          const on = !!(dev.pin_states && (dev.pin_states[p] || dev.pin_states[String(p)]));
-          return `<span class="w-4 h-3.5 rounded-[2px] border ${on ? 'bg-red-500 border-red-400 shadow-[0_0_8px_rgba(239,68,68,0.65)]' : 'bg-[#2b0909] border-[#451212]'}"></span>`;
-        }).join('');
-        const inSquares = (isNode || isConsole) ? [1, 2, 3, 4, 5].map(p => {
-          const on = !!(dev.gpi_states && (dev.gpi_states[p] || dev.gpi_states[String(p)]));
-          return `<span class="w-4 h-3.5 rounded-[2px] border ${on ? 'bg-emerald-500 border-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.65)]' : 'bg-[#092918] border-[#134229]'}"></span>`;
-        }).join('') : '';
-        const dbVal = typeof dev.audio_db === 'number' ? dev.audio_db : -60;
-        const vuColor = dbVal > -6 ? 'bg-red-500' : (dbVal > -18 ? 'bg-amber-400' : 'bg-emerald-400');
-        const badge = isBpl ? 'ON AIR LIGHT' : (isConsole ? 'AXIA CONSOLE' : (isNode ? 'AXIA XNODE' : 'YELLOWTEC LITT LIGHT'));
-        const viaMeta = parent ? `VIA ${parent.name} (${parent.host})` : `${dev.host}:${dev.port}`;
-        return `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3">
-          <div class="space-y-1">
-            <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-red-500'}"></span><span class="font-mono-tech font-extrabold text-sm text-zinc-100">${dev.name}</span><span class="text-[10px] font-mono-tech px-1.5 py-0.5 bg-zinc-900 border border-zinc-700 text-sky-300">${badge}</span></div>
-            <div class="text-[11px] font-mono-tech text-zinc-400">${viaMeta}${hasGpio ? ' &bull; PORT ' + dev.gpio_port : ''}${hasAudio ? ' &bull; CH ' + dev.lw_channel : ''}</div>
-          </div>
+  <!-- NEW CALENDAR MODAL -->
+  <div id="new-calendar-modal" class="hidden fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-zinc-900 border border-zinc-700 rounded-xl max-w-md w-full p-5 shadow-2xl space-y-4 font-mono-tech text-xs">
+      <div class="flex items-center justify-between border-b border-zinc-800 pb-3">
+        <h3 class="font-extrabold text-sm text-zinc-100 uppercase">NEW SCHEDULE CALENDAR</h3>
+        <button type="button" onclick="closeNewCalendarModal()" class="text-zinc-400 hover:text-white text-sm px-2">&times;</button>
+      </div>
+      <form onsubmit="submitNewCalendar(event)" class="space-y-3">
+        <div>
+          <label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">CALENDAR NAME</label>
+          <input id="new-calendar-name" type="text" required placeholder="e.g., Newsroom, Studio A, Syndication" class="w-full bg-black border border-zinc-700 px-2.5 py-2 text-zinc-100" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2 border-t border-zinc-800">
+          <button type="button" onclick="closeNewCalendarModal()" class="px-3 py-1.5 rounded bg-zinc-800 text-zinc-300 font-bold">CANCEL</button>
+          <button type="submit" class="px-4 py-1.5 rounded bg-emerald-500 text-zinc-950 font-extrabold uppercase">CREATE CALENDAR</button>
+        </div>
+      </form>
+    </div>
+  </div>
           <div class="flex flex-wrap items-center gap-4 shrink-0">
             ${hasAudio ? `<div class="flex flex-col gap-1 min-w-[110px]"><div class="flex justify-between text-[9px] font-mono-tech font-bold"><span class="text-sky-300">VU (${dev.lw_channel})</span><span class="text-zinc-400">${dbVal <= -59 ? '-INF' : dbVal.toFixed(0) + ' dB'}</span></div><div class="w-full h-3.5 bg-zinc-900 border border-zinc-700 rounded-[2px] p-[1px]"><div style="width:${dbToVuPercent(dbVal)}%" class="h-full ${vuColor}"></div></div></div>` : ''}
             ${hasGpio && (isNode || isConsole) ? `<div class="flex flex-col items-center gap-1"><span class="text-[9px] font-mono-tech font-bold text-zinc-400">INPUTS</span><div class="flex gap-1">${inSquares}</div></div>` : ''}
@@ -3004,6 +2898,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     function toggleTimerFormFields() {
       const t = document.getElementById('new-timer-type').value;
       document.getElementById('timer-dow-fields').classList.toggle('hidden', t !== 'day_of_week');
+      document.getElementById('timer-repeat-fields').classList.toggle('hidden', t !== 'repeat_interval');
       document.getElementById('timer-interval-fields').classList.toggle('hidden', t !== 'interval');
       document.getElementById('timer-datetime-fields').classList.toggle('hidden', t !== 'date_time');
     }
@@ -3039,6 +2934,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
           end_time: document.getElementById('new-timer-end-time').value,
           interval_ms: parseInt(document.getElementById('new-timer-ms').value, 10) || 5000,
           autoreset: document.getElementById('new-timer-autoreset').checked,
+          repeat_minutes: parseInt(document.getElementById('new-timer-repeat-min').value, 10) || 30,
+          duration_minutes: parseInt(document.getElementById('new-timer-duration-min').value, 10) || 5,
+          offset_minutes: parseInt(document.getElementById('new-timer-offset-min').value, 10) || 0,
           start_dt: document.getElementById('new-timer-start-dt').value,
           end_dt: document.getElementById('new-timer-end-dt').value,
           enabled: document.getElementById('new-timer-enabled').checked
@@ -3201,8 +3099,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     function renderCalendarWorkspace() {
       const sel = document.getElementById('active-calendar-select');
-      if (sel && !sel.options.length && schedCalendars.length) {
+      if (sel && schedCalendars.length) {
+        const curVal = sel.value;
         sel.innerHTML = schedCalendars.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+        if (schedCalendars.some(c => c.id === curVal)) sel.value = curVal;
       }
       document.getElementById('cal-current-date-label').textContent = calCursorDate.toDateString();
       const cal = schedCalendars.find(c => c.id === (sel ? sel.value : '')) || schedCalendars[0];
@@ -3224,7 +3124,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         return;
       }
 
-      const hours = Array.from({ length: 16 }, (_, i) => i + 6);
+      const hours = Array.from({ length: 24 }, (_, i) => i);
       const cols = calViewMode === 'week'
         ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, idx) => ({ id: resources[0]?.id || '', label: d, dow: idx }))
         : resources.map(r => ({ id: r.id, label: r.name, dow: calCursorDate.getDay() }));
@@ -3233,7 +3133,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       cols.forEach(c => { html += `<th class="p-2 border-l border-zinc-800 text-zinc-100 font-bold">${c.label}</th>`; });
       html += `</tr></thead><tbody>`;
       hours.forEach(h => {
-        const label = `${h > 12 ? h - 12 : h}:00${h >= 12 ? 'pm' : 'am'}`;
+        const label = `${String(h).padStart(2, '0')}:00`;
         html += `<tr class="border-b border-zinc-900"><td class="p-1.5 text-zinc-500 text-right pr-2">${label}</td>`;
         cols.forEach(c => {
           const matching = allEvents.filter(ev => {
@@ -3266,6 +3166,44 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'pulsegrid-logs.txt'; a.click();
     }
     async function clearEventLogs() { await fetch('/api/logs/clear', { method: 'POST' }); await refreshStateFromApi(); showToast('Logs cleared.'); }
+
+    function openNewCalendarModal() {
+      document.getElementById('new-calendar-name').value = '';
+      document.getElementById('new-calendar-modal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('new-calendar-name').focus(), 40);
+    }
+    function closeNewCalendarModal() { document.getElementById('new-calendar-modal').classList.add('hidden'); }
+    async function submitNewCalendar(e) {
+      e.preventDefault();
+      const name = (document.getElementById('new-calendar-name').value || '').trim();
+      if (!name) return;
+      const res = await fetch('/api/sched/calendars', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name })
+      });
+      if (res.ok) {
+        const cal = await res.json();
+        closeNewCalendarModal();
+        await refreshStateFromApi();
+        const sel = document.getElementById('active-calendar-select');
+        if (sel) sel.value = cal.id;
+        renderCalendarWorkspace();
+        showToast(`Created calendar "${name}".`);
+      }
+    }
+    async function deleteActiveCalendar() {
+      const sel = document.getElementById('active-calendar-select');
+      if (!sel || !sel.value) return;
+      if (schedCalendars.length <= 1) {
+        showToast('At least one calendar must remain.', true);
+        return;
+      }
+      const res = await fetch(`/api/sched/calendars/${sel.value}`, { method: 'DELETE' });
+      if (res.ok) {
+        await refreshStateFromApi();
+        renderCalendarWorkspace();
+        showToast('Calendar deleted.');
+      }
+    }
 
     window.addEventListener('DOMContentLoaded', async () => {
       await refreshStateFromApi();
