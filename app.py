@@ -586,6 +586,9 @@ class PulseGridController:
         self.sim_inputs: Dict[str, bool] = {}
         self.silence_since: Dict[str, float] = {}
         self.endpoint_prev_trigger: Dict[str, bool] = {}
+        self.delay_last_raw: Dict[str, str] = {}
+        self.delay_output_val: Dict[str, str] = {}
+        self.delay_start_ts: Dict[str, float] = {}
 
     async def start(self) -> None:
         self._apply_memory_startup_states()
@@ -805,8 +808,22 @@ class PulseGridController:
                                 states[nid] = self._to_bool(out_val)
                             break
                 elif kind == "delay":
-                    states[nid] = inc_bools[0] if inc_bools else False
-                    values[nid] = inc_vals[0] if inc_vals else "False"
+                    cfg = n.get("config", {})
+                    wait_ms = max(0, int(cfg.get("delay_ms", 1000) or 0))
+                    raw_val = inc_vals[0] if inc_vals else "False"
+                    now_m = time.monotonic()
+                    if nid not in self.delay_last_raw:
+                        self.delay_last_raw[nid] = raw_val
+                        self.delay_output_val[nid] = raw_val
+                    elif self.delay_last_raw[nid] != raw_val:
+                        self.delay_last_raw[nid] = raw_val
+                        self.delay_start_ts[nid] = now_m
+                    if nid in self.delay_start_ts and (now_m - self.delay_start_ts[nid]) >= (wait_ms / 1000.0):
+                        self.delay_output_val[nid] = self.delay_last_raw[nid]
+                        del self.delay_start_ts[nid]
+                    out_v = self.delay_output_val.get(nid, "False")
+                    values[nid] = out_v
+                    states[nid] = self._to_bool(out_v)
                 elif kind == "gate":
                     if not inc_ids:
                         states[nid] = False
@@ -1428,6 +1445,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .bpl-onair-red { background: linear-gradient(135deg, rgba(239, 68, 68, 0.34) 0%, rgba(35, 10, 14, 0.72) 50%, rgba(220, 38, 38, 0.36) 100%); border: 1.5px solid #ef4444; box-shadow: 0 0 22px rgba(239, 68, 68, 0.75); }
     .bpl-dark-off { background: linear-gradient(135deg, rgba(39, 39, 42, 0.35) 0%, rgba(9, 9, 11, 0.85) 100%); border: 1.5px solid #3f3f46; }
     @keyframes pg-flash { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.22; } }
+    @keyframes pg-flash-inv { 0%, 49% { opacity: 0.22; } 50%, 100% { opacity: 1; } }
     @keyframes pg-double { 0%, 14%, 28%, 42% { opacity: 1; } 15%, 27%, 43%, 100% { opacity: 0.22; } }
     @keyframes pg-triple { 0%, 10%, 20%, 30%, 40%, 50% { opacity: 1; } 11%, 19%, 31%, 39%, 51%, 100% { opacity: 0.22; } }
     @keyframes pg-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.32; } }
@@ -1438,7 +1456,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
     .anim-flashing, .anim-blink { animation: pg-flash 0.9s infinite; }
     .anim-slow_flash, .anim-flash_slow { animation: pg-flash 1.8s infinite; }
+    .anim-flash_slow_inv { animation: pg-flash-inv 1.8s infinite; }
     .anim-fast_flash, .anim-flash { animation: pg-flash 0.35s infinite; }
+    .anim-flash_inv { animation: pg-flash-inv 0.35s infinite; }
     .anim-crazy_flash { animation: pg-flash 0.16s infinite; }
     .anim-double_pulse, .anim-pulse_sequence { animation: pg-double 1.2s infinite; }
     .anim-triple_flash, .anim-triple_strobe { animation: pg-triple 1.3s infinite; }
@@ -1561,7 +1581,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div>
           <div class="flex items-center gap-2">
             <h1 class="font-mono-tech font-extrabold text-lg tracking-widest text-zinc-100">PULSE<span class="text-emerald-400">GRID</span></h1>
-            <div id="header-live-stats" class="flex items-center gap-2 text-[10px] font-mono-tech uppercase px-2.5 py-0.5 rounded bg-zinc-900 text-zinc-300 border border-zinc-700/80"></div>
+            <div><label class="block text-[10px] font-bold text-zinc-400 uppercase mb-1">PATTERN</label><select id="nm-out-pattern" class="w-full bg-black border border-zinc-700 px-2 py-1.5 text-zinc-100 uppercase"><option value="solid">SOLID ON</option><option value="flash_slow">SLOW FLASH</option><option value="flash_slow_inv">SLOW FLASH (INVERTED)</option><option value="flash">FAST FLASH</option><option value="flash_inv">FAST FLASH (INVERTED)</option></select></div>
           </div>
           <p class="text-[11px] text-zinc-400 hidden sm:block">Broadcast Telemetry, Patchbay &amp; Studio Signal Matrix</p>
         </div>
@@ -1640,6 +1660,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <span id="flow-wire-hint" class="hidden text-[10px] font-mono-tech text-sky-300 bg-sky-950/70 border border-sky-700 px-2.5 py-1.5 rounded">CLICK TARGET INPUT PORT TO PATCH</span>
+            <button id="btn-delete-selected-wire" onclick="deleteSelectedWire()" class="hidden px-3 py-2 rounded-lg bg-red-950/80 hover:bg-red-900 border border-red-700 text-red-200 font-mono-tech font-bold text-xs uppercase">DELETE WIRE</button>
             <button onclick="saveCurrentFlow()" class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-mono-tech font-extrabold text-xs uppercase">SAVE &amp; APPLY PATCH</button>
           </div>
         </div>
@@ -2337,44 +2358,44 @@ INDEX_HTML = r"""<!DOCTYPE html>
       await refreshStateFromApi();
       showToast('Device removed.');
     }
-
-    function selectPatchView(v) { activePatchView = v; renderSavedFlowsList(); }
-    function renderPatchViewsTabs() {
-      const box = document.getElementById('patchbay-views-tabs');
-      if (box) box.innerHTML = patchViews.map(v => `<button onclick="selectPatchView('${v}')" class="px-2.5 py-1 rounded text-[10px] font-bold uppercase ${v === activePatchView ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-900 text-zinc-300 border border-zinc-800'}">${v}</button>`).join('');
-    }
-    function promptNewPatchView() {
-      document.getElementById('new-view-folder-name').value = '';
-      document.getElementById('view-folder-modal').classList.remove('hidden');
-    }
-    function closeNewViewModal() { document.getElementById('view-folder-modal').classList.add('hidden'); }
-    async function submitNewPatchView(e) {
-      e.preventDefault();
-      const clean = (document.getElementById('new-view-folder-name').value || '').trim();
-      if (!clean) return;
-      await fetch('/api/views', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: clean }) });
-      activePatchView = clean;
-      closeNewViewModal();
-      await refreshStateFromApi();
-      showToast(`Created View folder "${clean}".`);
-    }
-
-    function renderSavedFlowsList() {
-      renderPatchViewsTabs();
-      const box = document.getElementById('saved-flows-list');
-      const list = activePatchView === 'All Patches' ? flows : flows.filter(f => (f.view || 'Studios') === activePatchView);
-      if (!list.length) {
-        box.innerHTML = `<div class="text-center py-8 text-zinc-500 font-mono-tech text-xs border border-dashed border-zinc-800 rounded-lg">No patches in "${activePatchView}". Click "+ NEW PATCH" to create one.</div>`;
-        return;
-      }
-      box.innerHTML = list.map(f => `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3">
+      box.innerHTML = list.map(f => {
+        const inputs = (f.nodes || []).filter(n => n.kind === 'input');
+        const isTesting = inputs.length > 0 && inputs.some(n => !!n.simActive || !!(window.simInputs && window.simInputs[n.id]));
+        return `<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-950 border border-zinc-800 rounded-lg px-4 py-3">
         <div class="space-y-1"><div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full ${f.enabled ? 'bg-emerald-500' : 'bg-zinc-600'}"></span><span class="font-mono-tech font-extrabold text-sm text-zinc-100">${f.name}</span><span class="text-[10px] font-mono-tech px-1.5 py-0.5 bg-zinc-900 border border-zinc-700 text-sky-300">${(f.view || 'Studios').toUpperCase()}</span></div><div class="text-[11px] font-mono-tech text-zinc-400">${(f.nodes || []).length} COMPONENTS &bull; ${(f.wires || []).length} PATCH CORDS</div></div>
         <div class="flex items-center gap-2">
+          <button onclick="toggleFlowTest('${f.id}')" class="px-3 py-1.5 rounded font-mono-tech font-bold text-xs ${isTesting ? 'bg-emerald-500 text-zinc-950 border border-emerald-400' : 'bg-emerald-950/70 hover:bg-emerald-900 border border-emerald-700 text-emerald-300'}">${isTesting ? 'STOP TEST' : 'TEST'}</button>
           <button onclick="toggleFlowEnabled('${f.id}')" class="px-3 py-1.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300 font-mono-tech font-bold text-xs">${f.enabled ? 'BYPASS' : 'ENGAGE'}</button>
           <button onclick="openFlowEditor('${f.id}')" class="px-3 py-1.5 rounded bg-sky-950/70 border border-sky-800 text-sky-300 font-mono-tech font-bold text-xs">EDIT</button>
           <button onclick="deleteSavedFlow('${f.id}')" class="px-3 py-1.5 rounded bg-red-950/70 border border-red-800 text-red-300 font-mono-tech font-bold text-xs">DELETE</button>
         </div>
-      </div>`).join('');
+      </div>`;
+      }).join('');
+    }
+
+    async function toggleFlowTest(id) {
+      const f = flows.find(x => x.id === id);
+      if (!f) return;
+      const inputs = (f.nodes || []).filter(n => n.kind === 'input');
+      if (!inputs.length) {
+        showToast('No Start Point inputs found in this patch.', true);
+        return;
+      }
+      for (const inp of inputs) {
+        const res = await fetch(`/api/sim-input/${inp.id}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        if (res.ok) {
+          const data = await res.json();
+          inp.simActive = !!data.active;
+          window.simInputs = window.simInputs || {};
+          window.simInputs[inp.id] = !!data.active;
+        }
+      }
+      await refreshStateFromApi();
+      renderSavedFlowsList();
     }
 
     async function toggleFlowEnabled(id) {
@@ -2558,7 +2579,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         document.getElementById('nm-out-node-pin').value = n.config.gpo_pin || 1;
         document.getElementById('nm-out-node-action').value = n.config.action || 'follow';
         document.getElementById('nm-out-bpl-action').value = n.config.action || 'follow';
-        document.getElementById('nm-out-bpl-mode').innerHTML = Object.entries(ONAIR85_MODES).map(([k, v]) => `<option value="${k}">${v.label.toUpperCase()}</option>`).join('');
+        document.getElementById('nm-out-bpl-mode').innerHTML = Object.entries(ONAIR85_MODES).map(([k, v]) => `<option value="${k}">${String(v).toUpperCase()}</option>`).join('');
         document.getElementById('nm-out-bpl-mode').value = n.config.bpl_mode || 'steady_on';
         document.getElementById('nm-out-mem-slot').innerHTML = memorySlots.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
         if (n.config.memory_slot_id) document.getElementById('nm-out-mem-slot').value = n.config.memory_slot_id;
@@ -2757,17 +2778,89 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
 
     function cancelPendingWire(e) {
-      if (['flow-canvas', 'flow-wires-svg', 'flow-nodes-layer'].includes(e.target.id) && pendingWireSourceId) {
-        pendingWireSourceId = null;
-        wireDragMousePos = null;
-        document.getElementById('flow-wire-hint').classList.add('hidden');
+      if (['flow-canvas', 'flow-wires-svg', 'flow-nodes-layer'].includes(e.target.id)) {
+        if (pendingWireSourceId) {
+          pendingWireSourceId = null;
+          wireDragMousePos = null;
+          document.getElementById('flow-wire-hint').classList.add('hidden');
+        }
+        selectedWireId = null;
+        updateDeleteWireButton();
         renderFlowWiresOnly();
       }
     }
 
+    let selectedWireId = null;
+    let hoveredWireIdForInsert = null;
+
+    function updateDeleteWireButton() {
+      const btn = document.getElementById('btn-delete-selected-wire');
+      if (btn) btn.classList.toggle('hidden', !selectedWireId);
+    }
+
+    function selectDraftWire(id, e) {
+      if (e) e.stopPropagation();
+      selectedWireId = (selectedWireId === id) ? null : id;
+      updateDeleteWireButton();
+      renderFlowWiresOnly();
+    }
+
+    function deleteSelectedWire() {
+      if (!selectedWireId) return;
+      draftWires = draftWires.filter(w => w.id !== selectedWireId);
+      selectedWireId = null;
+      updateDeleteWireButton();
+      renderFlowCanvas();
+    }
+
     function removeDraftWire(id) {
       draftWires = draftWires.filter(w => w.id !== id);
+      if (selectedWireId === id) selectedWireId = null;
+      updateDeleteWireButton();
       renderFlowCanvas();
+    }
+
+    function distToBezierApprox(px, py, p1, p2) {
+      const dx = Math.max(40, Math.abs(p2.x - p1.x) * 0.5);
+      const cp1x = p1.x + dx, cp1y = p1.y;
+      const cp2x = p2.x - dx, cp2y = p2.y;
+      let minDist = Infinity;
+      for (let i = 0; i <= 16; i++) {
+        const t = i / 16, mt = 1 - t;
+        const bx = mt*mt*mt*p1.x + 3*mt*mt*t*cp1x + 3*mt*t*t*cp2x + t*t*t*p2.x;
+        const by = mt*mt*mt*p1.y + 3*mt*mt*t*cp1y + 3*mt*t*t*cp2y + t*t*t*p2.y;
+        const d = Math.hypot(px - bx, py - by);
+        if (d < minDist) minDist = d;
+      }
+      return minDist;
+    }
+
+    function findWireUnderNode(node) {
+      if (!node || node.kind === 'input' || node.kind === 'output') return null;
+      const cx = node.x + 100, cy = node.y + 36;
+      let bestId = null, bestDist = 42;
+      draftWires.forEach(w => {
+        if (w.from === node.id || w.to === node.id) return;
+        const p1 = getPortCenterCoords(w.from, 'out');
+        const p2 = getPortCenterCoords(w.to, 'in');
+        const d = distToBezierApprox(cx, cy, p1, p2);
+        if (d < bestDist) { bestDist = d; bestId = w.id; }
+      });
+      return bestId;
+    }
+
+    function spliceNodeIntoWire(nodeId, wireId) {
+      const w = draftWires.find(x => x.id === wireId);
+      if (!w || w.from === nodeId || w.to === nodeId) return;
+      const fromId = w.from, toId = w.to;
+      draftWires = draftWires.filter(x => x.id !== wireId);
+      if (!draftWires.some(x => x.from === fromId && x.to === nodeId)) {
+        draftWires.push({ id: 'w-' + Math.random().toString(36).substring(2, 7), from: fromId, to: nodeId });
+      }
+      if (!draftWires.some(x => x.from === nodeId && x.to === toId)) {
+        draftWires.push({ id: 'w-' + Math.random().toString(36).substring(2, 7), from: nodeId, to: toId });
+      }
+      showToast('Node spliced between existing wire connection.');
     }
 
     function beginDragFlowNode(e, id) {
@@ -2775,8 +2868,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const n = draftNodes.find(x => x.id === id);
       if (!n) return;
       const sx = e.clientX - n.x, sy = e.clientY - n.y;
-      const mv = (ev) => { n.x = snap(ev.clientX - sx); n.y = snap(ev.clientY - sy); renderFlowCanvas(); };
-      const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); };
+      const mv = (ev) => {
+        n.x = snap(ev.clientX - sx);
+        n.y = snap(ev.clientY - sy);
+        hoveredWireIdForInsert = findWireUnderNode(n);
+        renderFlowCanvas();
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', mv);
+        window.removeEventListener('mouseup', up);
+        if (hoveredWireIdForInsert) {
+          spliceNodeIntoWire(n.id, hoveredWireIdForInsert);
+          hoveredWireIdForInsert = null;
+          renderFlowCanvas();
+        }
+      };
       window.addEventListener('mousemove', mv);
       window.addEventListener('mouseup', up);
     }
@@ -2791,7 +2897,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       let html = draftWires.map(w => {
         const p1 = getPortCenterCoords(w.from, 'out'), p2 = getPortCenterCoords(w.to, 'in'), dx = Math.max(40, Math.abs(p2.x - p1.x) * 0.5);
         const isActive = activeIds.has(w.from);
-        return `<path d="M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}" fill="none" stroke="${isActive ? '#10b981' : '#52525b'}" stroke-width="${isActive ? '3' : '2.2'}" class="cursor-pointer hover:stroke-red-500" onclick="removeDraftWire('${w.id}')"/>`;
+        const isSelected = w.id === selectedWireId;
+        const isHoveredInsert = w.id === hoveredWireIdForInsert;
+        const stroke = isHoveredInsert ? '#f59e0b' : (isSelected ? '#38bdf8' : (isActive ? '#10b981' : '#52525b'));
+        const width = isHoveredInsert || isSelected ? '3.5' : (isActive ? '3' : '2.2');
+        const dash = isHoveredInsert ? 'stroke-dasharray="6,4"' : '';
+        return `<g class="cursor-pointer" onclick="selectDraftWire('${w.id}', event)" ondblclick="removeDraftWire('${w.id}')">
+          <path d="M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}" fill="none" stroke="transparent" stroke-width="14"/>
+          <path d="M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}" fill="none" stroke="${stroke}" stroke-width="${width}" ${dash}/>
+        </g>`;
       }).join('');
       if (pendingWireSourceId && wireDragMousePos) {
         const p1 = getPortCenterCoords(pendingWireSourceId, 'out'), dx = Math.max(40, Math.abs(wireDragMousePos.x - p1.x) * 0.5);
@@ -2802,87 +2916,99 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     function renderFlowCanvas() {
       const layer = document.getElementById('flow-nodes-layer');
+      const svg = document.getElementById('flow-wires-svg');
+      if (!layer || !svg) return;
       const activeIds = new Set(draftNodes.filter(n => n.simActive && n.enabled !== false).map(n => n.id));
       for (let i = 0; i < draftNodes.length; i++) {
         draftWires.forEach(w => { if (activeIds.has(w.from)) activeIds.add(w.to); });
       }
-      layer.innerHTML = draftNodes.map(n => {
-        const isIn = n.kind === 'input', isOut = n.kind === 'output', isBypass = n.enabled === false;
-        const isActive = !isBypass && activeIds.has(n.id);
-        const hdr = isIn ? 'bg-emerald-950/90 border-emerald-800 text-emerald-300' : (isOut ? 'bg-sky-950/90 border-sky-800 text-sky-300' : (n.kind === 'translator' ? 'bg-purple-950/90 border-purple-800 text-purple-300' : (n.kind === 'delay' ? 'bg-cyan-950/90 border-cyan-800 text-cyan-300' : 'bg-amber-950/90 border-amber-800 text-amber-300')));
-        let body = n.kind.toUpperCase();
-        if (isIn) {
-          const st = n.config.source_type || 'gpi';
-          body = st === 'fader'
-            ? `FADER ${n.config.fader_channels || '1'} (${n.config.fader_host || 'CONSOLE'})`
-            : `${st.toUpperCase()} (${n.config.host || n.config.sil_src || 'SLOT'})`;
+
+      layer.innerHTML = draftNodes.map(node => {
+        const isBypassed = node.enabled === false;
+        const active = !isBypassed && activeIds.has(node.id);
+        const isInput = node.kind === 'input';
+        const isOutput = node.kind === 'output';
+        const isGate = node.kind === 'gate';
+        const isTranslator = node.kind === 'translator';
+        const isDelay = node.kind === 'delay';
+        const headerColor = isInput
+          ? 'bg-emerald-950/90 border-emerald-800 text-emerald-300'
+          : (isOutput
+            ? 'bg-sky-950/90 border-sky-800 text-sky-300'
+            : (isTranslator
+              ? (active ? 'bg-emerald-950/90 border-emerald-700 text-emerald-300' : 'bg-purple-950/90 border-purple-800 text-purple-300')
+              : (isDelay
+                ? 'bg-cyan-950/90 border-cyan-800 text-cyan-300'
+                : 'bg-amber-950/90 border-amber-800 text-amber-300')));
+
+        let bodyText = '';
+        if (isInput) {
+          const src = node.config.source_type || 'gpi';
+          if (src === 'fader') bodyText = `FADER ${node.config.fader_channels || '1'} (${node.config.fader_host || 'CONSOLE'})`;
+          else if (src === 'gpi') bodyText = `GPI ${node.config.host || 'NODE'} P${node.config.gpi_pin || 1}`;
+          else if (src === 'telos_vx') bodyText = `VX L${node.config.vx_line || 1} ${node.config.vx_state || 'RINGING'}`;
+          else if (src === 'silence') bodyText = `SILENCE ${node.config.sil_src || '1001'}`;
+          else if (src === 'memory_slot') {
+            const slot = memorySlots.find(m => m.id === node.config.memory_slot_id);
+            bodyText = `SLOT: ${slot ? slot.name : 'NONE'}`;
+          } else {
+            const tmr = timers.find(t => t.id === node.config.timer_id);
+            bodyText = `TIMER: ${tmr ? tmr.name : 'NONE'}`;
+          }
+        } else if (isGate) {
+          const gDef = ALL_GATE_DEFINITIONS[node.config.gate_type || 'gate_and'] || ALL_GATE_DEFINITIONS.gate_and;
+          bodyText = gDef.label;
+        } else if (isTranslator) {
+          bodyText = node.config.tr_mode === 'statement' ? (node.config.tr_expr || 'IN1') : 'LIST RULES';
+        } else if (isDelay) {
+          bodyText = `${node.config.delay_ms ?? 1000} ms`;
+        } else {
+          if (node.config.device_id === '__memory_slot__') {
+            const slot = memorySlots.find(m => m.id === node.config.memory_slot_id);
+            bodyText = `MEM: ${slot ? slot.name : 'SLOT'}`;
+          } else if (node.config.device_id === '__timer__') {
+            const tmr = timers.find(t => t.id === node.config.timer_id);
+            bodyText = `TMR: ${tmr ? tmr.name : 'TIMER'}`;
+          } else {
+            const dev = devices.find(d => d.id === node.config.device_id);
+            if (dev && dev.device_type === 'titus_bpl') bodyText = `${dev.name} (${(node.config.bpl_mode || 'steady_on').toUpperCase()})`;
+            else if (dev && (dev.device_type === 'axia_node' || dev.device_type === 'axia_console')) bodyText = `${dev.name} (GPO P${node.config.gpo_pin || 1})`;
+            else bodyText = `${dev ? dev.name : 'LITT'} (${(node.config.segment || 'red').toUpperCase()})`;
+          }
         }
-        else if (n.kind === 'translator') body = ((n.config.rules || []).slice(0, 2).map(r => `${r.from}=${r.to}`).join(' | ')) || 'LIST TRANSLATOR';
-        else if (n.kind === 'delay') body = `${n.config.delay_ms || 1000} ms`;
-        else if (n.kind === 'gate') body = (ALL_GATE_DEFINITIONS[n.config.gate_type] || ALL_GATE_DEFINITIONS.gate_and).label;
-        else if (isOut) {
-          const d = devices.find(x => x.id === n.config.device_id);
-          body = d ? `${d.name} (${(n.config.segment || n.config.bpl_mode || 'P' + n.config.gpo_pin).toUpperCase()})` : (n.config.device_id === '__memory_slot__' ? 'MEMORY SLOT' : 'TIMER');
-        }
-        return `<div id="${n.id}" onmousedown="beginDragFlowNode(event,'${n.id}')" ondblclick="openNodeConfigModal('${n.id}')" style="left:${n.x}px;top:${n.y}px;" class="flow-node ${isActive ? 'node-active' : ''} ${isBypass ? 'node-bypassed' : ''} font-mono-tech select-none">
-          <div class="${hdr} px-2.5 py-1 border-b text-[10px] font-extrabold flex justify-between items-center rounded-t-[5px]">
-            <span class="truncate">${n.title}</span>
-            <div class="flex items-center gap-1 shrink-0">
-              ${isIn ? `<button onclick="toggleDraftInputSim('${n.id}',event)" class="px-1.5 py-0.5 rounded text-[9px] font-extrabold ${n.simActive ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-800 text-zinc-300'}">TEST</button>` : ''}
-              <button onclick="toggleNodeBypass('${n.id}',event)" class="px-1 text-[9px] text-zinc-400">&#9208;</button>
-              <button onclick="event.stopPropagation();openNodeConfigModal('${n.id}')" class="px-1 text-zinc-300">&#9881;</button>
+
+        const inPortRing = pendingWireSourceId && pendingWireSourceId !== node.id ? 'ring-2 ring-sky-400 border-sky-400 bg-sky-950' : '';
+        return `
+          <div id="${node.id}" onmousedown="beginDragFlowNode(event, '${node.id}')" ondblclick="openNodeConfigModal('${node.id}')"
+               style="left: ${node.x}px; top: ${node.y}px;"
+               class="flow-node ${active ? 'node-active' : ''} ${isBypassed ? 'node-bypassed' : ''} font-mono-tech select-none">
+            <div class="${headerColor} px-2.5 py-1 border-b text-[10px] font-extrabold flex justify-between items-center rounded-t-[5px]">
+              <span class="truncate">${node.title}</span>
+              <div class="flex items-center gap-1 shrink-0">
+                ${isInput ? `<button onclick="toggleDraftInputSim('${node.id}', event)" class="px-1.5 py-0.5 rounded text-[9px] font-extrabold ${node.simActive ? 'bg-emerald-500 text-zinc-950' : 'bg-zinc-800 text-zinc-300'}">TEST</button>` : ''}
+                <button onclick="toggleNodeBypass('${node.id}', event)" class="px-1 text-[9px] ${isBypassed ? 'text-amber-400' : 'text-zinc-400 hover:text-amber-300'}" title="Bypass">&#9208;</button>
+                <button onclick="event.stopPropagation(); openNodeConfigModal('${node.id}')" class="px-1 text-zinc-300 hover:text-white" title="Configure">&#9881;</button>
+              </div>
             </div>
-          </div>
-          <div class="px-2.5 py-2.5 flex items-center justify-between gap-2 text-[10px] text-zinc-300">
-            ${!isIn ? `<div data-input-port-node="${n.id}" onmousedown="completeWireToPort('${n.id}',event)" onclick="completeWireToPort('${n.id}',event)" class="flow-port -ml-4 shrink-0"></div>` : '<span class="w-1"></span>'}
-            <span class="truncate text-center flex-1">${body}</span>
-            ${!isOut ? `<div data-output-port-node="${n.id}" onmousedown="startWireFromPort('${n.id}',event)" onclick="startWireFromPort('${n.id}',event)" class="flow-port -mr-4 shrink-0"></div>` : '<span class="w-1"></span>'}
-          </div>
-        </div>`;
+            <div class="px-2.5 py-2 flex items-center justify-between gap-2 text-[10px] text-zinc-300">
+              ${!isInput ? `<div data-input-port-node="${node.id}" onmousedown="completeWireToPort('${node.id}', event)" onclick="completeWireToPort('${node.id}', event)" class="flow-port ${inPortRing} -ml-4 shrink-0"></div>` : '<span class="w-1"></span>'}
+              <span class="truncate text-center flex-1">${bodyText}</span>
+              ${!isOutput ? `<div data-output-port-node="${node.id}" onmousedown="startWireFromPort('${node.id}', event)" onclick="startWireFromPort('${node.id}', event)" class="flow-port -mr-4 shrink-0"></div>` : '<span class="w-1"></span>'}
+            </div>
+          </div>`;
       }).join('');
+
       renderFlowWiresOnly();
     }
 
-    function toggleMemorySlotFormFields() {
-      const t = document.getElementById('new-mem-slot-type').value;
-      document.getElementById('mem-numeric-fields').classList.toggle('hidden', t !== 'numeric');
-      document.getElementById('mem-builder-fields').classList.toggle('hidden', t !== 'string_builder');
-    }
-    function openMemorySlotsModal() {
-      toggleMemorySlotFormFields();
-      renderMemorySlotsList();
-      document.getElementById('memory-modal').classList.remove('hidden');
-    }
-    function closeMemorySlotsModal() { document.getElementById('memory-modal').classList.add('hidden'); }
-    function renderMemorySlotsList() {
-      document.getElementById('memory-slots-list').innerHTML = memorySlots.map(s => `<div class="flex items-center justify-between bg-zinc-950 border border-zinc-800 px-3 py-2 rounded">
-        <div><span class="font-bold text-zinc-100">${s.name}</span> <span class="text-[9px] px-1.5 py-0.5 bg-zinc-900 border border-zinc-700 text-amber-300 uppercase">${s.type}</span><div class="text-[10px] text-zinc-400">SlotValue: <span class="text-emerald-400 font-bold">${s.value}</span></div></div>
-        <div class="flex gap-1.5"><button onclick="toggleMemSlot('${s.id}')" class="px-2 py-1 rounded bg-zinc-800 border border-zinc-700 text-amber-300 font-bold text-[10px]">TRIGGER</button><button onclick="deleteMemSlot('${s.id}')" class="px-2 py-1 rounded bg-red-950/70 border border-red-800 text-red-300 font-bold text-[10px]">DEL</button></div>
-      </div>`).join('');
-    }
-    async function toggleMemSlot(id) { await fetch(`/api/memory-slots/${id}/toggle`, { method: 'POST' }); await refreshStateFromApi(); renderMemorySlotsList(); }
-    async function deleteMemSlot(id) { await fetch(`/api/memory-slots/${id}`, { method: 'DELETE' }); await refreshStateFromApi(); renderMemorySlotsList(); }
-    async function createMemorySlot(e) {
-      e.preventDefault();
-      await fetch('/api/memory-slots', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: document.getElementById('new-mem-slot-type').value,
-          name: document.getElementById('new-mem-slot-name').value.trim(),
-          value: document.getElementById('new-mem-slot-val').value.trim() || false,
-          startup_state: document.getElementById('new-mem-startup-state').value,
-          startup_value: document.getElementById('new-mem-startup-val').value.trim(),
-          persistent: document.getElementById('new-mem-persistent').checked,
-          range: document.getElementById('new-mem-range').value.trim(),
-          loop_action: document.getElementById('new-mem-loop').value,
-          included_slots: document.getElementById('new-mem-included').value.trim(),
-          pattern: document.getElementById('new-mem-pattern').value.trim()
-        })
-      });
-      document.getElementById('new-mem-slot-name').value = '';
-      await refreshStateFromApi();
-      renderMemorySlotsList();
-    }
+    document.addEventListener('keydown', (e) => {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedWireId) {
+        const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        e.preventDefault();
+        deleteSelectedWire();
+      }
+    });
 
     // Timers & Calendar Scheduling
     function switchSchedSubtab(tab) {
