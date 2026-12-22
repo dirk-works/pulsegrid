@@ -3133,75 +3133,75 @@ INDEX_HTML = r"""<!DOCTYPE html>
       document.getElementById('tpl-color-by-res').checked = !!t.color_by_resource;
       document.getElementById('tpl-sp-res').checked = !!t.start_prop_by_res;
       document.getElementById('tpl-start-slot').value = t.start_slot_id || '';
-      document.getElementById('tpl-sv-res').checked = !!t.start_val_by_res;
-      document.getElementById('tpl-start-val').value = t.start_value || '';
-      document.getElementById('tpl-ep-res').checked = !!t.end_prop_by_res;
-      document.getElementById('tpl-end-slot').value = t.end_slot_id || '';
-      document.getElementById('tpl-ev-res').checked = !!t.end_val_by_res;
-      document.getElementById('tpl-end-val').value = t.end_value || '';
+    function onTemplateDragStart(e, tplId) { draggedTemplateId = tplId; draggedEventId = null; }
+    let draggedEventId = null;
+
+    function onCalendarEventDragStart(e, evId) {
+      e.stopPropagation();
+      draggedEventId = evId;
+      draggedTemplateId = null;
+      try { e.dataTransfer.setData('text/plain', `ev:${evId}`); } catch (_) {}
     }
-    function resetSchedTemplateForm() {
-      document.getElementById('tpl-edit-id').value = '';
-      document.getElementById('tpl-form-heading').textContent = 'CREATE EVENT TEMPLATE';
-      document.getElementById('tpl-cancel-edit-btn').classList.add('hidden');
-      document.getElementById('tpl-submit-btn').textContent = '+ ADD TEMPLATE';
-      document.getElementById('tpl-name').value = '';
-    }
-    async function deleteSchedTemplate(id) { await fetch(`/api/sched/templates/${id}`, { method: 'DELETE' }); await refreshStateFromApi(); renderSchedTemplatesList(); }
-    async function saveSchedTemplate(e) {
-      e.preventDefault();
-      const editId = document.getElementById('tpl-edit-id').value;
-      const payload = {
-        name: document.getElementById('tpl-name').value.trim(),
-        timer_type: document.getElementById('tpl-type').value,
-        days: [1, 2, 3, 4, 5],
-        duration: document.getElementById('tpl-duration').value.trim() || '01:00:00',
-        color: document.getElementById('tpl-color').value,
-        color_by_resource: document.getElementById('tpl-color-by-res').checked,
-        start_prop_by_res: document.getElementById('tpl-sp-res').checked,
-        start_slot_id: document.getElementById('tpl-start-slot').value,
-        start_val_by_res: document.getElementById('tpl-sv-res').checked,
-        start_value: document.getElementById('tpl-start-val').value.trim(),
-        end_prop_by_res: document.getElementById('tpl-ep-res').checked,
-        end_slot_id: document.getElementById('tpl-end-slot').value,
-        end_val_by_res: document.getElementById('tpl-ev-res').checked,
-        end_value: document.getElementById('tpl-end-val').value.trim()
-      };
-      const url = editId ? `/api/sched/templates/${editId}` : '/api/sched/templates';
-      const method = editId ? 'PUT' : 'POST';
-      await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-      resetSchedTemplateForm();
+
+    async function deleteCalendarEvent(evId, e) {
+      if (e) e.stopPropagation();
+      const pendingIdx = pendingCalendarEvents.findIndex(x => x.id === evId);
+      if (pendingIdx !== -1) {
+        pendingCalendarEvents.splice(pendingIdx, 1);
+        renderCalendarWorkspace();
+        showToast('Removed staged event from calendar.');
+        return;
+      }
+      await fetch(`/api/timers/${evId}`, { method: 'DELETE' });
       await refreshStateFromApi();
-      renderSchedTemplatesList();
-      showToast(editId ? `Updated template "${payload.name}".` : `Created template "${payload.name}".`);
-    }
-
-    function setCalendarViewMode(m) {
-      calViewMode = m;
-      ['day', 'week', 'list'].forEach(k => {
-        document.getElementById(`cal-mode-${k}`).className = k === m
-          ? 'px-2.5 py-1 rounded bg-cyan-500 text-zinc-950 font-bold text-[10px]'
-          : 'px-2.5 py-1 rounded bg-zinc-800 text-zinc-300 font-bold text-[10px]';
-      });
+      renderTimersList();
       renderCalendarWorkspace();
+      showToast('Deleted scheduled event from calendar.');
     }
-    function prevCalendarDate() { calCursorDate.setDate(calCursorDate.getDate() - (calViewMode === 'week' ? 7 : 1)); renderCalendarWorkspace(); }
-    function nextCalendarDate() { calCursorDate.setDate(calCursorDate.getDate() + (calViewMode === 'week' ? 7 : 1)); renderCalendarWorkspace(); }
-    function resetCalendarToday() { calCursorDate = new Date(); renderCalendarWorkspace(); }
 
-    function onTemplateDragStart(e, tplId) { draggedTemplateId = tplId; }
-    function onCalendarCellDrop(e, resId, hour) {
+    async function onCalendarCellDrop(e, resId, hour) {
       e.preventDefault();
+      const pad = n => String(n).padStart(2, '0');
+      const dateStr = calCursorDate.toISOString().slice(0, 10);
+
+      // Move an existing event (pending or saved)
+      if (draggedEventId) {
+        const target = pendingCalendarEvents.find(x => x.id === draggedEventId) || timers.find(x => x.id === draggedEventId);
+        if (target) {
+          const stOld = parseInt(String(target.start_time || '00').slice(0, 2), 10) || 0;
+          const etOld = parseInt(String(target.end_time || '01').slice(0, 2), 10) || (stOld + 1);
+          const durH = Math.max(1, etOld - stOld);
+          const endHour = Math.min(23, hour + durH);
+          target.start_time = `${pad(hour)}:00:00`;
+          target.end_time = `${pad(endHour)}:00:00`;
+          target.start_dt = `${dateStr}T${pad(hour)}:00:00`;
+          target.end_dt = `${dateStr}T${pad(endHour)}:00:00`;
+          if (resId) target.resource_id = resId;
+          const resObj = schedResources.find(r => r.id === target.resource_id);
+          const tplObj = schedTemplates.find(t => t.id === target.template_id);
+          if (resObj && tplObj && tplObj.color_by_resource) target.color = resObj.color;
+          const isPending = pendingCalendarEvents.some(x => x.id === draggedEventId);
+          if (!isPending) {
+            await fetch(`/api/timers/${target.id}`, { method: 'DELETE' });
+            await fetch('/api/timers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target) });
+            await refreshStateFromApi();
+          }
+          showToast(`Moved "${target.name}" to ${pad(hour)}:00.`);
+        }
+        draggedEventId = null;
+        renderCalendarWorkspace();
+        return;
+      }
+
       if (!draggedTemplateId) return;
       const tpl = schedTemplates.find(t => t.id === draggedTemplateId);
       const res = schedResources.find(r => r.id === resId) || schedResources[0];
       if (!tpl || !res) return;
       const durParts = String(tpl.duration || '01:00:00').split(':').map(Number);
       const durHours = Math.max(1, (durParts[0] || 1) + ((durParts[1] || 0) / 60));
-      const pad = n => String(n).padStart(2, '0');
-      const dateStr = calCursorDate.toISOString().slice(0, 10);
       const endHour = Math.min(23, Math.floor(hour + durHours));
       pendingCalendarEvents.push({
+        id: 'pending-' + Math.random().toString(36).substring(2, 7),
         name: `${tpl.name}_${res.name}_${Math.random().toString(36).substring(2, 6)}`,
         timer_type: tpl.timer_type === 'recurring' ? 'recurring_resource' : 'resource_event',
         days: tpl.days || [1, 2, 3, 4, 5],
@@ -3252,7 +3252,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const grid = document.getElementById('cal-grid-container');
       if (calViewMode === 'list') {
         grid.innerHTML = allEvents.length
-          ? allEvents.map(ev => `<div class="p-2.5 border-b border-zinc-800 flex items-center justify-between"><span class="font-bold" style="color:${ev.color || '#38bdf8'}">${ev.name}</span><span class="text-zinc-400">${ev.start_time || ev.start_dt} &rarr; ${ev.end_time || ev.end_dt}</span></div>`).join('')
+          ? allEvents.map(ev => `<div class="p-2.5 border-b border-zinc-800 flex items-center justify-between gap-2">
+              <span class="font-bold truncate" style="color:${ev.color || '#38bdf8'}">${ev.name}</span>
+              <div class="flex items-center gap-2 shrink-0">
+                <span class="text-zinc-400">${ev.start_time || ev.start_dt} &rarr; ${ev.end_time || ev.end_dt}</span>
+                <button type="button" onclick="deleteCalendarEvent('${ev.id}', event)" class="px-1.5 py-0.5 rounded bg-red-950/70 hover:bg-red-900 border border-red-800 text-red-300 text-[10px] font-bold" title="Delete event">&times;</button>
+              </div>
+            </div>`).join('')
           : `<div class="p-6 text-center text-zinc-500">No scheduled Resource Events yet. Drag a Template onto a Resource slot in DAY view.</div>`;
         return;
       }
@@ -3279,10 +3285,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
         cols.forEach(c => {
           const matching = allEvents.filter(ev => {
             const stH = parseInt(String(ev.start_time || '00').slice(0, 2), 10);
-            if (calViewMode === 'week') return stH === h && (ev.days || []).includes(c.dow);
-            return ev.resource_id === c.id && stH === h;
-          });
-          const badges = matching.map(ev => `<div class="px-1.5 py-1 rounded text-white font-bold mb-0.5 truncate" style="background:${ev.color || '#0284c7'}">${ev.name}</div>`).join('');
+          const badges = matching.map(ev => `<div draggable="true" ondragstart="onCalendarEventDragStart(event,'${ev.id}')" class="group px-1.5 py-1 rounded text-white font-bold mb-0.5 flex items-center justify-between gap-1 cursor-grab active:cursor-grabbing" style="background:${ev.color || '#0284c7'}">
+            <span class="truncate">${ev.name}</span>
+            <button type="button" onclick="deleteCalendarEvent('${ev.id}', event)" class="px-1 rounded hover:bg-black/40 text-white/80 hover:text-white text-[11px] leading-none shrink-0" title="Remove from schedule">&times;</button>
+          </div>`).join('');
           html += `<td ondragover="event.preventDefault()" ondrop="onCalendarCellDrop(event,'${c.id}',${h})" class="p-1 border-l border-zinc-800 hover:bg-zinc-900/70 min-w-[120px] h-8 align-top">${badges}</td>`;
         });
         html += `</tr>`;
