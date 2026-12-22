@@ -3257,6 +3257,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
         return;
       }
 
+      if (calViewMode === 'day' && resources.length === 0) {
+        grid.innerHTML = `<div class="p-8 text-center text-zinc-400 space-y-2">
+          <div class="font-bold text-amber-300 uppercase">No Resource Columns Created Yet</div>
+          <div class="text-[11px] text-zinc-500">Go to the <strong class="text-zinc-200">RESOURCES</strong> tab and add at least one Resource (e.g. Newsroom Litt) so you have a column to drop templates onto.</div>
+        </div>`;
+        return;
+      }
+
       const hours = Array.from({ length: 24 }, (_, i) => i);
       const cols = calViewMode === 'week'
         ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, idx) => ({ id: resources[0]?.id || '', label: d, dow: idx }))
