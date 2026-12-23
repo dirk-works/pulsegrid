@@ -3285,6 +3285,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
         cols.forEach(c => {
           const matching = allEvents.filter(ev => {
             const stH = parseInt(String(ev.start_time || '00').slice(0, 2), 10);
+            const etH = parseInt(String(ev.end_time || String(stH + 1)).slice(0, 2), 10) || (stH + 1);
+            const dayMatch = calViewMode !== 'week' || !Array.isArray(ev.days) || ev.days.includes(c.dow);
+            const resMatch = calViewMode === 'week' || !c.id || !ev.resource_id || ev.resource_id === c.id;
+            return dayMatch && resMatch && h >= stH && h < Math.max(stH + 1, etH);
+          });
           const badges = matching.map(ev => `<div draggable="true" ondragstart="onCalendarEventDragStart(event,'${ev.id}')" class="group px-1.5 py-1 rounded text-white font-bold mb-0.5 flex items-center justify-between gap-1 cursor-grab active:cursor-grabbing" style="background:${ev.color || '#0284c7'}">
             <span class="truncate">${ev.name}</span>
             <button type="button" onclick="deleteCalendarEvent('${ev.id}', event)" class="px-1 rounded hover:bg-black/40 text-white/80 hover:text-white text-[11px] leading-none shrink-0" title="Remove from schedule">&times;</button>
