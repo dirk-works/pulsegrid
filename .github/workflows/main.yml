@@ -10,7 +10,7 @@ permissions:
   contents: read
   packages: write
 
-jobs:
+  jobs:
   build-and-deploy:
   runs-on: ubuntu-latest
 
